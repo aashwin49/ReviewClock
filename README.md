@@ -1,25 +1,57 @@
 # ReviewClock
 
-ReviewClock is a live pull-request review tracker designed to eliminate review problems. It listens to GitHub webhooks, computes who each pull request is waiting on, and displays them on a real-time board. It uses Node.js, Express, MongoDB, and Server-Sent Events to stream state updates without page refreshes. The system handles duplicate deliveries safely via unique indexing and processes events asynchronously from an inbox collection.
+**A real-time GitHub pull request review tracker.** ReviewClock shows which PRs are awaiting review, who they are waiting on, and which reviews are stalled.
 
-## Project flow
+**Live demo:** [review-clock.vercel.app](https://review-clock.vercel.app) · [Preview with sample data](https://review-clock.vercel.app/?mock=1)
 
-1. The React/Vite frontend registers and authenticates a user through the Express API.
-2. The API stores repository sources in MongoDB and returns a unique GitHub webhook URL and signing secret.
-3. GitHub sends signed webhook bytes. The API verifies `X-Hub-Signature-256` against those exact raw bytes before accepting a delivery.
-4. A unique `(sourceId, deliveryID)` MongoDB index prevents duplicate inbox rows; duplicate attempts are logged and acknowledged.
-5. The worker claims inbox rows, applies events to pull-request facts, and derives the current review state. Stale `processing` rows are reclaimed after the configured lease to recover from a worker crash. Delivery-keyed activity records prevent replay from emitting a duplicate update.
-6. The API streams activity updates to the frontend over Server-Sent Events.
+## Features
 
-## Local development
+- Live review board with PR status, waiting time, reviewer, search, and stalled indicators
+- PR detail view with review verdicts and event timeline
+- GitHub webhook delivery log with processing status
+- Repository connection, account authentication, and configurable stall thresholds
+- Live updates over Server-Sent Events, with reconnect and activity replay
 
-- Backend: `cd backend && npm ci && npm start`
-- Worker: `cd backend && npm run worker`
-- Frontend: `cd frontend && npm ci && npm run dev`
-- Backend tests: `cd backend && MONGODB_URI_TEST=mongodb://127.0.0.1:27017/reviewclock_test npm test`
-- Worker database integration test: `cd backend && MONGODB_URI_TEST=mongodb://127.0.0.1:27017/reviewclock_test npm run test:integration`
-- Frontend production build: `cd frontend && npm ci && npm run build`
+## Engineering highlights
 
-GitHub Actions runs the backend suite and worker integration test against its MongoDB service, then builds the frontend on pushes and pull requests. The CI badge above reflects the latest workflow run after the workflow has been pushed to GitHub.
+- Verifies GitHub webhook signatures against the raw request body using HMAC-SHA256
+- Uses a MongoDB inbox, unique delivery IDs, and an asynchronous worker for idempotent event processing
+- Recovers deliveries left in processing after a worker interruption
+- Derives PR state from lifecycle and review events, including out-of-order deliveries
 
-Set `MONGODB_URI`, `JWT_SECRET` (at least 32 characters), and `FRONTEND_ORIGIN` for the backend. `FRONTEND_ORIGIN` defaults to `http://localhost:5173`. See [failure drill results](docs/failure-modes.md) for current verification status and repeatable manual drills.
+## Tech stack
+
+React · Vite · Node.js · Express · MongoDB · Mongoose · Server-Sent Events
+
+## Run locally
+
+Requirements: Node.js and MongoDB.
+
+1. Configure the backend environment in `backend/.env`:
+
+   ```env
+   MONGODB_URI=mongodb://127.0.0.1:27017/reviewclock
+   JWT_SECRET=replace-with-a-random-secret-at-least-32-characters-long
+   FRONTEND_ORIGIN=http://localhost:5173
+   ```
+
+2. In separate terminals, install dependencies and start the API, worker, and frontend:
+
+   ```sh
+   cd backend && npm ci && npm start
+   cd backend && npm run worker
+   cd frontend && npm ci && npm run dev
+   ```
+
+   The Vite development server proxies API and webhook requests to `http://localhost:3000` by default. Open the local URL it prints (usually `http://localhost:5173`).
+
+## Tests
+
+Run the backend suite against a disposable MongoDB test database:
+
+```sh
+cd backend
+MONGODB_URI_TEST=mongodb://127.0.0.1:27017/reviewclock_test npm test
+```
+
+The frontend production build can be created with `cd frontend && npm ci && npm run build`.
