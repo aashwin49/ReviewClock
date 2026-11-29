@@ -89,11 +89,51 @@ router.get('/api/sources', requireAuth, async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function recomputeSourceStallState(sourceId, thresholdMinutes, now = new Date()) {
+  const sourceKey = String(sourceId);
+  const cutoff = new Date(now.getTime() - thresholdMinutes * 60_000);
+  await PullRequest.updateMany(
+    {
+      sourceId: sourceKey,
+      $or: [
+        { 'derived.state': { $ne: 'Awaiting review' } },
+        { waitingSince: null },
+        { waitingSince: { $gt: cutoff } }
+      ]
+    },
+    { $set: { 'derived.stalled': false, stalledForSince: null } }
+  );
+  const stalledCandidates = await PullRequest.find({
+    sourceId: sourceKey,
+    'derived.state': 'Awaiting review',
+    waitingSince: { $type: 'date', $lte: cutoff }
+  }).select('_id waitingSince');
+  if (stalledCandidates.length) {
+    await PullRequest.bulkWrite(stalledCandidates.map(pr => ({
+      updateOne: {
+        filter: { _id: pr._id },
+        update: { $set: { 'derived.stalled': true, stalledForSince: pr.waitingSince } }
+      }
+    })));
+  }
+}
+
 router.post('/api/sources', requireAuth, async (req, res, next) => {
   try {
     const repoFullName = typeof req.body?.repoFullName === 'string' ? req.body.repoFullName.trim() : '';
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFullName)) {
       return res.status(400).json({ success: false, error: 'repoFullName must use the owner/repository format' });
+    }
+    const existing = await Source.findOne({
+      userId: req.user._id,
+      repoFullName: new RegExp(`^${escapeRegExp(repoFullName)}$`, 'i')
+    }).select('_id');
+    if (existing) {
+      return res.status(409).json({ success: false, error: 'This repository is already connected' });
     }
     const source = await Source.create({
       userId: req.user._id,
@@ -138,6 +178,7 @@ router.patch('/api/sources/:id', requireAuth, async (req, res, next) => {
       { returnDocument: 'after', runValidators: true }
     );
     if (!source) return res.status(404).json({ success: false, error: 'Source not found' });
+    await recomputeSourceStallState(source._id, threshold);
     return res.json({ success: true, data: cleanSource(source) });
   } catch (error) { return next(error); }
 });

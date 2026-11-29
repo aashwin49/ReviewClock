@@ -288,4 +288,41 @@ describeWithMongo('Phase 8 isolated MongoDB integration', () => {
     expect(replayed.every(activity => activity.type === 'pull_request.updated')).toBe(true);
     reconnected.res.emit('close');
   });
+
+  test('PATCH /api/sources/:id recalculates PR stalled state and POST /api/sources rejects duplicate repos', async () => {
+    const headers = {
+      Authorization: `Bearer ${signToken(userId)}`,
+      'Content-Type': 'application/json'
+    };
+    const waitingSince = new Date(Date.now() - 120 * 60_000);
+    const pr = await PullRequest.create({
+      sourceId: String(source._id), repo: source.repoFullName, prNumber: 99,
+      title: 'Threshold recalc test', author: 'author', state: 'open', waitingSince,
+      stalledForSince: waitingSince,
+      derived: { state: 'Awaiting review', stalled: true }
+    });
+
+    const raiseRes = await fetch(`${baseUrl}/api/sources/${source._id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ stalledThresholdMinutes: 240 })
+    });
+    expect(raiseRes.status).toBe(200);
+    expect((await PullRequest.findById(pr._id)).derived.stalled).toBe(false);
+
+    const lowerRes = await fetch(`${baseUrl}/api/sources/${source._id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ stalledThresholdMinutes: 60 })
+    });
+    expect(lowerRes.status).toBe(200);
+    expect((await PullRequest.findById(pr._id)).derived.stalled).toBe(true);
+
+    const dupRes = await fetch(`${baseUrl}/api/sources`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ repoFullName: 'PHASE8/TEST' })
+    });
+    expect(dupRes.status).toBe(409);
+  });
 });

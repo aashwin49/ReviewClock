@@ -11,7 +11,7 @@ const { isSupportedPullRequestEvent, validatePullRequestPayload } = require('./l
 
 function publicPR(prDoc) {
   return {
-    id: String(prDoc._id), number: prDoc.prNumber, title: prDoc.title,
+    id: String(prDoc._id), number: prDoc.prNumber, repo: prDoc.repo, title: prDoc.title,
     author: prDoc.author, state: prDoc.derived?.state,
     waitingSince: prDoc.waitingSince, stalled: Boolean(prDoc.derived?.stalled),
     readyAt: prDoc.readyAt, firstReviewAt: prDoc.firstReviewAt, sourceId: prDoc.sourceId

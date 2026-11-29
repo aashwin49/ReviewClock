@@ -61,8 +61,8 @@ function publicWebhookUrl(value) {
   return value;
 }
 const PR_STATES = { Draft: 'draft', 'Awaiting review': 'awaiting_review', 'Changes requested': 'changes_requested', Approved: 'approved', Merged: 'merged' };
-const mapPR = raw => ({ id: String(raw.id || raw._id || ''), sourceId: raw.sourceId, number: raw.number ?? raw.prNumber, title: raw.title || 'Untitled pull request', summary: raw.summary || raw.facts?.summary || '', author: typeof raw.author === 'string' ? { login: raw.author } : raw.author || { login: 'Unknown' }, state: PR_STATES[raw.displayState || raw.derived?.state] || raw.state || 'awaiting_review', waitingOn: raw.derived?.waitingOn || raw.waitingOn, waitingSince: raw.derived?.waitingSince || raw.waitingSince || raw.updatedAt, stalled: Boolean(raw.derived?.stalled ?? raw.stalled), readyAt: raw.readyAt, firstReviewAt: raw.firstReviewAt });
-const mapDelivery = raw => ({ id: String(raw.id || raw._id), deliveryId: raw.deliveryId || raw.deliveryID, event: raw.event, status: raw.status === 'duplicate' ? 'duplicate' : raw.status, receivedAt: raw.receivedAt, signatureVerified: raw.signatureVerified ?? null });
+const mapPR = raw => ({ id: String(raw.id || raw._id || ''), sourceId: raw.sourceId, repo: raw.repo || '', number: raw.number ?? raw.prNumber, title: raw.title || 'Untitled pull request', summary: raw.summary || raw.facts?.summary || '', author: typeof raw.author === 'string' ? { login: raw.author } : raw.author || { login: 'Unknown' }, state: PR_STATES[raw.displayState || raw.derived?.state] || raw.state || 'awaiting_review', waitingOn: raw.derived?.waitingOn || raw.waitingOn, waitingSince: raw.derived?.waitingSince || raw.waitingSince || raw.updatedAt, stalled: Boolean(raw.derived?.stalled ?? raw.stalled), readyAt: raw.readyAt, firstReviewAt: raw.firstReviewAt });
+const mapDelivery = raw => ({ id: String(raw.id || raw._id), sourceId: raw.sourceId || '', sourceRepo: raw.sourceRepo || '', deliveryId: raw.deliveryId || raw.deliveryID, event: raw.event, status: raw.status === 'duplicate' ? 'duplicate' : raw.status, error: raw.error || '', receivedAt: raw.receivedAt, signatureVerified: raw.signatureVerified ?? null });
 async function getPages(path, signal) {
   const results = [];
   let page = 1;
@@ -78,16 +78,16 @@ async function getPages(path, signal) {
 const now = Date.now();
 /** @type {import('../types/dashboard').PullRequest[]} */
 export const mockPRs = [
-  { number: 151, title: 'Add rate limiting to webhook endpoint', summary: 'Throttle bursts per installation before events reach the inbox.', author: { login: 'rohanm' }, state: 'draft', waitingSince: new Date(now - 2 * 3600000).toISOString(), stalled: false },
-  { number: 149, title: 'Refactor SSE reconnect logic', summary: 'Backoff with jitter and cleaner Last-Event-ID resume.', author: { login: 'aashwin49' }, state: 'draft', waitingSince: new Date(now - 3 * 3600000).toISOString(), stalled: false },
-  { number: 145, title: 'Add delivery-ID unique index', author: { login: 'benm' }, state: 'awaiting_review', waitingOn: 'aashwin49', waitingSince: new Date(now - 9 * 3600000).toISOString(), stalled: false },
-  { number: 138, title: 'Fix out-of-order review events', author: { login: 'aashwin49' }, state: 'changes_requested', waitingSince: new Date(now - 31 * 3600000).toISOString(), stalled: true },
-  { number: 124, title: 'Handle review dismissed events', author: { login: 'meera-k' }, state: 'changes_requested', waitingSince: new Date(now - 5 * 3600000).toISOString(), stalled: false },
-  { number: 131, title: 'CI run tests on push', author: { login: 'GitHub Actions' }, state: 'approved', waitingSince: new Date(now - 1 * 3600000).toISOString(), stalled: false },
-  { number: 128, title: 'Inbox consumer backoff', author: { login: 'Rohan M.' }, state: 'merged', waitingSince: new Date(now - 1 * 3600000).toISOString(), stalled: false }
+  { id: 'mock-pr-151', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 151, title: 'Add rate limiting to webhook endpoint', summary: 'Throttle bursts per installation before events reach the inbox.', author: { login: 'rohanm' }, state: 'draft', waitingSince: new Date(now - 2 * 3600000).toISOString(), stalled: false },
+  { id: 'mock-pr-149', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 149, title: 'Refactor SSE reconnect logic', summary: 'Backoff with jitter and cleaner Last-Event-ID resume.', author: { login: 'aashwin49' }, state: 'draft', waitingSince: new Date(now - 3 * 3600000).toISOString(), stalled: false },
+  { id: 'mock-pr-145', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 145, title: 'Add delivery-ID unique index', author: { login: 'benm' }, state: 'awaiting_review', waitingOn: 'aashwin49', waitingSince: new Date(now - 9 * 3600000).toISOString(), stalled: false },
+  { id: 'mock-pr-138', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 138, title: 'Fix out-of-order review events', author: { login: 'aashwin49' }, state: 'changes_requested', waitingSince: new Date(now - 31 * 3600000).toISOString(), stalled: true },
+  { id: 'mock-pr-124', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 124, title: 'Handle review dismissed events', author: { login: 'meera-k' }, state: 'changes_requested', waitingSince: new Date(now - 5 * 3600000).toISOString(), stalled: false },
+  { id: 'mock-pr-131', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 131, title: 'CI run tests on push', author: { login: 'GitHub Actions' }, state: 'approved', waitingSince: new Date(now - 1 * 3600000).toISOString(), stalled: false },
+  { id: 'mock-pr-128', sourceId: 'mock-source', repo: 'aashwin49/ReviewClock', number: 128, title: 'Inbox consumer backoff', author: { login: 'Rohan M.' }, state: 'merged', waitingSince: new Date(now - 1 * 3600000).toISOString(), stalled: false }
 ];
 /** @type {import('../types/dashboard').Delivery[]} */
-export const mockDeliveries = Array.from({ length: 8 }, (_, i) => ({ id: `mock-row-${i}`, deliveryId: `8f3c2a1e-b94d-4c11-a0d3-${String(i).padStart(12, '0')}`, event: ['pull_request.opened', 'pull_request.synchronize', 'pull_request.ready_for_review', 'pull_request_review.submitted'][i % 4], status: ['processed', 'duplicate', 'failed', 'processed'][i % 4], receivedAt: new Date(now - i * 4200000).toISOString(), signatureVerified: true }));
+export const mockDeliveries = Array.from({ length: 8 }, (_, i) => ({ id: `mock-row-${i}`, sourceId: 'mock-source', sourceRepo: 'aashwin49/ReviewClock', deliveryId: `8f3c2a1e-b94d-4c11-a0d3-${String(i).padStart(12, '0')}`, event: ['pull_request.opened', 'pull_request.synchronize', 'pull_request.ready_for_review', 'pull_request_review.submitted'][i % 4], status: ['processed', 'duplicate', 'failed', 'processed'][i % 4], error: i % 4 === 2 ? 'Simulated payload validation error' : '', receivedAt: new Date(now - i * 4200000).toISOString(), signatureVerified: true }));
 
 export const api = {
   async authenticate(mode, email, password) {
@@ -96,8 +96,13 @@ export const api = {
     sessionStorage.setItem('reviewclockToken', result.token);
     return result.user;
   },
+  async me(signal) {
+    if (MOCK) return { id: 'mock-user', email: 'aashwin49@example.com' };
+    const result = await request('/api/me', { signal });
+    return result?.user || null;
+  },
   async sources(signal) {
-    if (MOCK) return [{ id: 'mock-source', repo: 'aashwin49/ReviewClock', status: 'connected' }];
+    if (MOCK) return [{ id: 'mock-source', repo: 'aashwin49/ReviewClock', status: 'connected', stalledThresholdMinutes: 1440 }];
     return (unwrap(await request('/api/sources', { signal })) || []).map(mapSource);
   },
   async connect(repo) {
@@ -106,11 +111,17 @@ export const api = {
     return mapSource({ ...unwrap(result), webhookUrl: publicWebhookUrl(result.connect?.payloadUrl), secret: result.connect?.secret });
   },
   async source(id, signal) { if (MOCK) return { id, repo: 'aashwin49/ReviewClock', status: 'waiting' }; return mapSource(await request(`/api/sources/${encodeURIComponent(id)}`, { signal }).then(unwrap)); },
-  async updateSource(id, stalledThresholdMinutes) { return mapSource(unwrap(await request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ stalledThresholdMinutes }) }))); },
+  async updateSource(id, stalledThresholdMinutes) {
+    if (MOCK) return { id, repo: 'aashwin49/ReviewClock', status: 'connected', stalledThresholdMinutes };
+    return mapSource(unwrap(await request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ stalledThresholdMinutes }) })));
+  },
   async prs(signal) { if (MOCK) return mockPRs; return (await getPages('/api/prs', signal)).filter(raw => (raw.displayState || raw.derived?.state) !== 'Closed').map(mapPR); },
-  async pr(number, signal, knownPR) {
-    if (MOCK) return mockPRs.find(pr => pr.number === Number(number)) ? { pr: mockPRs.find(pr => pr.number === Number(number)), verdicts: [], events: [] } : null;
-    const pr = knownPR || (await this.prs(signal)).find(item => item.number === Number(number));
+  async pr(identifier, signal, knownPR) {
+    if (MOCK) {
+      const found = mockPRs.find(pr => pr.id === String(identifier) || pr.number === Number(identifier));
+      return found ? { pr: found, verdicts: [], events: [] } : null;
+    }
+    const pr = knownPR || (await this.prs(signal)).find(item => item.id === String(identifier) || item.number === Number(identifier));
     if (!pr) return null;
     if (!pr.id) return { pr, verdicts: [], events: [] };
     const raw = unwrap(await request(`/api/prs/${encodeURIComponent(pr.id)}`, { signal }));
@@ -119,8 +130,11 @@ export const api = {
   async deliveries(signal) {
     if (MOCK) return mockDeliveries;
     const sources = unwrap(await request('/api/sources', { signal })) || [];
-    const rows = await Promise.all(sources.map(s => getPages(`/api/sources/${encodeURIComponent(s.id || s._id)}/deliveries`, signal)));
-    return rows.flat().map(mapDelivery);
+    const rows = await Promise.all(sources.map(async s => {
+      const list = await getPages(`/api/sources/${encodeURIComponent(s.id || s._id)}/deliveries`, signal);
+      return list.map(row => ({ ...row, sourceRepo: s.repoFullName || s.repo || '' }));
+    }));
+    return rows.flat().map(mapDelivery).sort((a, b) => new Date(b.receivedAt || 0) - new Date(a.receivedAt || 0));
   },
   async reprocess(id) {
     if (MOCK) throw new ApiError('Retry is unavailable in fixture mode.', 404);
