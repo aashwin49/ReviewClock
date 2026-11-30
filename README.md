@@ -4,6 +4,12 @@
 
 **Live demo:** [review-clock.vercel.app](https://review-clock.vercel.app) · [Preview with sample data](https://review-clock.vercel.app/?mock=1)
 
+## Demo
+
+[![ReviewClock Demo](docs/demo/reviewclock-demo.gif)](docs/demo/reviewclock-demo.mp4)
+
+[Watch full 1080p demo with audio (MP4)](docs/demo/reviewclock-demo.mp4) · [Poster frame](docs/demo/reviewclock-demo.jpg)
+
 ## Features
 
 - Live review board with PR status, waiting time, reviewer, search, and stalled indicators
