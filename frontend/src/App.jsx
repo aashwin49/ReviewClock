@@ -15,7 +15,7 @@ const initial = name => (name || '?').split(/[\s.@_-]+/).filter(Boolean).slice(0
 const age = date => date ? Math.max(0, (Date.now() - new Date(date).getTime()) / 3600000) : 0;
 const esc = value => String(value ?? '');
 const getRoute = () => location.pathname.replace(/\/$/, '') || '/dashboard';
-const hasAuthToken = () => Boolean(window.REVIEWCLOCK_TOKEN || sessionStorage.getItem('reviewclockToken'));
+const hasAuthToken = () => api.hasSession();
 
 function useRoute() {
   const [route, setRoute] = useState(getRoute);
@@ -92,7 +92,7 @@ function HelpPage() {
   return <><PageHeader kicker="Help" title="Documentation / API" summary="How to connect GitHub and how ReviewClock’s API works." />
     <div className="info-grid">
       <section className="panel info-panel"><h2>Connect GitHub</h2><ol className="steps"><li>Deploy the backend at a public HTTPS URL. For local development, you can expose localhost with <CopyCode text="cloudflared tunnel --url http://localhost:3000" label="Copy tunnel command" />.</li><li>Set backend <code>API_BASE_URL</code> to the public backend origin before connecting a repository. In production, use the stable Render service URL.</li><li>In ReviewClock choose <b>Connect Repository</b>, then copy the generated Payload URL and Secret.</li><li>In GitHub open <b>Settings → Webhooks → Add webhook</b>. Use the copied URL and secret, choose <code>application/json</code>, and subscribe to <b>Pull requests</b> and <b>Pull request reviews</b>.</li><li>Save. GitHub sends a ping automatically. ReviewClock marks the source connected when that signed ping arrives.</li></ol><p className="subtle">The URL is unique per repository and ends in <CopyCode text="/hooks/github/<endpointId>" label="Copy webhook path pattern" />. For local GitHub webhook development, keep your tunnel running because temporary trycloudflare hostnames can change.</p></section>
-      <section className="panel info-panel"><h2>API endpoints</h2><p className="subtle">All <code>/api</code> endpoints except stream access require a ReviewClock bearer token.</p><div className="api-list"><div><code>POST /api/auth/register</code><span>Create an account.</span></div><div><code>POST /api/auth/login</code><span>Get a session token.</span></div><div><code>GET /api/me</code><span>Read the current account.</span></div><div><code>GET, POST /api/sources</code><span>List sources or connect a repository.</span></div><div><code>GET /api/prs</code><span>List tracked pull requests.</span></div><div><code>GET /api/prs/:id</code><span>Read pull request details and review timeline.</span></div><div><code>GET /api/sources/:id/deliveries</code><span>List webhook deliveries.</span></div><div><code>POST /api/stream-ticket</code><span>Issue a short-lived ticket for live updates.</span></div><div><code>GET /api/stream?ticket=…</code><span>Subscribe to Server-Sent Events.</span></div><div><code>POST /hooks/github/:endpointId</code><span>GitHub webhook receiver; validates <code>X-Hub-Signature-256</code>.</span></div></div></section>
+      <section className="panel info-panel"><h2>API endpoints</h2><p className="subtle">All <code>/api</code> endpoints except auth and stream access require a 15-minute ReviewClock bearer access token.</p><div className="api-list"><div><code>POST /api/auth/register</code><span>Create an account and issue access + refresh tokens.</span></div><div><code>POST /api/auth/login</code><span>Get a 15-minute access token and 7-day refresh token.</span></div><div><code>POST /api/auth/refresh</code><span>Rotate a refresh token for a fresh token pair.</span></div><div><code>POST /api/auth/logout</code><span>Revoke the current refresh token.</span></div><div><code>GET /api/me</code><span>Read the current account.</span></div><div><code>GET, POST /api/sources</code><span>List sources or connect a repository.</span></div><div><code>GET /api/prs</code><span>List tracked pull requests.</span></div><div><code>GET /api/prs/:id</code><span>Read pull request details and review timeline.</span></div><div><code>GET /api/sources/:id/deliveries</code><span>List webhook deliveries.</span></div><div><code>POST /api/stream-ticket</code><span>Issue a short-lived ticket for live updates.</span></div><div><code>GET /api/stream?ticket=…</code><span>Subscribe to Server-Sent Events.</span></div><div><code>POST /hooks/github/:endpointId</code><span>GitHub webhook receiver; validates <code>X-Hub-Signature-256</code>.</span></div></div></section>
       <section className="panel info-panel"><h2>Troubleshooting</h2><ul className="steps"><li><b>Failed to connect to host:</b> check that the configured backend URL points to the API and check <code>/healthz</code> on that public host. For local development, make sure any tunnel forwards to backend port 3000, not Vite port 5173.</li><li><b>502 while the backend is down:</b> that webhook did not reach ReviewClock or MongoDB. Restore the backend and, for local development, its tunnel. Then in GitHub open <b>Settings → Webhooks → Recent Deliveries</b> and choose <b>Redeliver</b> for the failed attempt. GitHub does not automatically retry failed deliveries.</li><li><b>Ping rejected:</b> make sure the copied URL and secret belong to the same ReviewClock source.</li><li><b>No new PR:</b> confirm GitHub webhook has a successful delivery for the pull request event and check Deliveries Log.</li><li><b>Live indicator reconnecting:</b> confirm the API is reachable and sign in again if the session expired. SSE catch-up replays activity already stored in ReviewClock; it cannot recover a webhook GitHub could not deliver.</li></ul></section>
     </div>
   </>;
@@ -493,7 +493,7 @@ export default function App() {
     } catch (e) {
       setError(e.message);
       if (e.status === 401) {
-        sessionStorage.removeItem('reviewclockToken');
+        api.clearTokens();
         setUser(null);
         setLiveStatus('offline');
         setAuthOpen(true);
@@ -533,7 +533,7 @@ export default function App() {
     let reconnectTimer;
     let retryDelay = 1000;
     setLiveStatus('reconnecting');
-    const streamToken = window.REVIEWCLOCK_TOKEN || sessionStorage.getItem('reviewclockToken') || '';
+    const streamToken = api.currentToken();
     const cursor = createStreamCursor(sessionStorage, streamToken);
     let lastSequence = cursor.current();
     const saveCursor = sequence => { lastSequence = cursor.advance(sequence); };
@@ -616,8 +616,7 @@ export default function App() {
     }
   }, []);
 
-  const signOut = useCallback(() => {
-    sessionStorage.removeItem('reviewclockToken');
+  const resetSignedOutState = useCallback(() => {
     setUser(null);
     setPrs([]);
     setDeliveries([]);
@@ -631,6 +630,13 @@ export default function App() {
     navigate('/dashboard');
     setAuthOpen(true);
   }, [navigate]);
+
+  useEffect(() => api.onAuthLost(resetSignedOutState), [resetSignedOutState]);
+
+  const signOut = useCallback(() => {
+    api.logout().catch(() => {});
+    resetSignedOutState();
+  }, [resetSignedOutState]);
 
   useEffect(() => { if (route !== '/dashboard/connect') setSource(null); }, [route]);
   useEffect(() => { if (route === '/dashboard' && window.reviewClockOrigin?.isConnected) window.reviewClockOrigin.focus(); }, [route]);

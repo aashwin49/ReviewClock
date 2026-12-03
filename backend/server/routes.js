@@ -4,7 +4,14 @@ const User = require('./models/User');
 const Source = require('./models/Source');
 const Delivery = require('./models/Delivery');
 const PullRequest = require('./models/PullRequest');
-const { hashPassword, verifyPassword, signToken, requireAuth } = require('./auth');
+const {
+  hashPassword,
+  verifyPassword,
+  issueTokenPair,
+  rotateRefreshToken,
+  revokeRefreshToken,
+  requireAuth
+} = require('./auth');
 const { issueTicket, takeTicket, createSession, userForSession, connectStream } = require('./streamHub');
 
 const router = express.Router();
@@ -29,7 +36,8 @@ router.post('/api/auth/register', async (req, res, next) => {
       return res.status(400).json({ success: false, error: 'Provide a valid email and a password between 12 and 256 characters' });
     }
     const user = await User.create({ email, passwordHash: await hashPassword(password) });
-    return res.status(201).json({ success: true, token: signToken(user._id), user: { id: String(user._id), email: user.email } });
+    const tokens = await issueTokenPair(user._id);
+    return res.status(201).json({ success: true, ...tokens, user: { id: String(user._id), email: user.email } });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, error: 'An account with that email already exists' });
     return next(error);
@@ -44,7 +52,35 @@ router.post('/api/auth/login', async (req, res, next) => {
     if (!user || typeof password !== 'string' || !(await verifyPassword(password, user.passwordHash))) {
       return res.status(401).json({ success: false, error: 'Invalid email or password' });
     }
-    return res.json({ success: true, token: signToken(user._id), user: { id: String(user._id), email: user.email } });
+    const tokens = await issueTokenPair(user._id);
+    return res.json({ success: true, ...tokens, user: { id: String(user._id), email: user.email } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/api/auth/refresh', async (req, res, next) => {
+  try {
+    const rawRefreshToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+    if (!rawRefreshToken) {
+      return res.status(400).json({ success: false, error: 'Refresh token is required' });
+    }
+    const rotated = await rotateRefreshToken(rawRefreshToken);
+    if (!rotated) {
+      return res.status(401).json({ success: false, error: 'Invalid or expired refresh token' });
+    }
+    return res.json({ success: true, ...rotated });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/api/auth/logout', async (req, res, next) => {
+  try {
+    const rawRefreshToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+    if (rawRefreshToken) await revokeRefreshToken(rawRefreshToken);
+    res.clearCookie('reviewclockStream', { path: '/api/stream' });
+    return res.json({ success: true });
   } catch (error) {
     return next(error);
   }

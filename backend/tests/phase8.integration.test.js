@@ -9,6 +9,7 @@ const Delivery = require('../server/models/Delivery');
 const Activity = require('../server/models/Activity');
 const Counter = require('../server/models/Counter');
 const User = require('../server/models/User');
+const RefreshToken = require('../server/models/RefreshToken');
 const { applyEvent } = require('../server/logic/prState');
 const { processDelivery, processNextDelivery, sweepStalledPullRequests } = require('../server/worker');
 const { connectStream } = require('../server/streamHub');
@@ -324,5 +325,92 @@ describeWithMongo('Phase 8 isolated MongoDB integration', () => {
       body: JSON.stringify({ repoFullName: 'PHASE8/TEST' })
     });
     expect(dupRes.status).toBe(409);
+  });
+
+  test('register, login, 15m access token, refresh rotation, reuse detection, and logout', async () => {
+    const email = `phase8-auth-${new mongoose.Types.ObjectId()}@example.test`;
+    const password = 'strong-test-password-123';
+    try {
+      const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      expect(regRes.status).toBe(201);
+      const regBody = await regRes.json();
+      expect(regBody.expiresIn).toBe(900);
+      expect(regBody.refreshExpiresIn).toBe(604800);
+      expect(typeof regBody.accessToken).toBe('string');
+      expect(typeof regBody.refreshToken).toBe('string');
+
+      // Refresh token must not grant Bearer access to /api/me.
+      const wrongTypeRes = await fetch(`${baseUrl}/api/me`, {
+        headers: { Authorization: `Bearer ${regBody.refreshToken}` }
+      });
+      expect(wrongTypeRes.status).toBe(401);
+
+      // Login issues a fresh access + refresh pair.
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      expect(loginRes.status).toBe(200);
+      const loginBody = await loginRes.json();
+      expect(loginBody.expiresIn).toBe(900);
+
+      // Refresh rotates the refresh token and returns a working access token.
+      const refreshRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: loginBody.refreshToken })
+      });
+      expect(refreshRes.status).toBe(200);
+      const refreshBody = await refreshRes.json();
+      expect(refreshBody.accessToken).toBeTruthy();
+      expect(refreshBody.refreshToken).toBeTruthy();
+      expect(refreshBody.refreshToken).not.toBe(loginBody.refreshToken);
+
+      const meRes = await fetch(`${baseUrl}/api/me`, {
+        headers: { Authorization: `Bearer ${refreshBody.accessToken}` }
+      });
+      expect(meRes.status).toBe(200);
+
+      // Reusing an already-rotated refresh token fails and revokes the descendant token too.
+      const reuseRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: loginBody.refreshToken })
+      });
+      expect(reuseRes.status).toBe(401);
+
+      const descendantAfterReuse = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: refreshBody.refreshToken })
+      });
+      expect(descendantAfterReuse.status).toBe(401);
+
+      // Logout revokes the active refresh token.
+      const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: regBody.refreshToken })
+      });
+      expect(logoutRes.status).toBe(200);
+
+      const afterLogoutRefresh = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: regBody.refreshToken })
+      });
+      expect(afterLogoutRefresh.status).toBe(401);
+    } finally {
+      const createdUser = await User.findOne({ email }).select('_id');
+      if (createdUser) {
+        await RefreshToken.deleteMany({ userId: createdUser._id });
+        await User.deleteOne({ _id: createdUser._id });
+      }
+    }
   });
 });

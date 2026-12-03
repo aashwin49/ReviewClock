@@ -4,23 +4,108 @@ function normalizeApiBase(value) {
 const API_BASE = normalizeApiBase(window.REVIEWCLOCK_API_BASE || import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL);
 const WEBHOOK_BASE = normalizeApiBase(window.REVIEWCLOCK_WEBHOOK_BASE || import.meta.env.VITE_WEBHOOK_BASE_URL || import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_PROXY_TARGET);
 const MOCK = window.REVIEWCLOCK_MOCK === true || new URLSearchParams(location.search).get('mock') === '1';
-const token = () => window.REVIEWCLOCK_TOKEN || sessionStorage.getItem('reviewclockToken') || '';
+
+const ACCESS_TOKEN_KEY = 'reviewclockToken';
+const REFRESH_TOKEN_KEY = 'reviewclockRefreshToken';
+const accessToken = () => window.REVIEWCLOCK_TOKEN || sessionStorage.getItem(ACCESS_TOKEN_KEY) || '';
+const refreshToken = () => window.REVIEWCLOCK_REFRESH_TOKEN || localStorage.getItem(REFRESH_TOKEN_KEY) || '';
+
+function storeTokens({ token, accessToken: nextAccess, refreshToken: nextRefresh } = {}) {
+  const access = nextAccess || token;
+  if (access) sessionStorage.setItem(ACCESS_TOKEN_KEY, access);
+  if (nextRefresh) localStorage.setItem(REFRESH_TOKEN_KEY, nextRefresh);
+}
+
+function clearTokens() {
+  sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+  localStorage.removeItem(REFRESH_TOKEN_KEY);
+}
+
+function tokenNeedsRefresh(jwt, skewSeconds = 45) {
+  try {
+    const encoded = String(jwt || '').split('.')[1];
+    if (!encoded) return true;
+    const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
+    if (typeof payload.exp !== 'number') return true;
+    return payload.exp <= Math.floor(Date.now() / 1000) + skewSeconds;
+  } catch {
+    return true;
+  }
+}
+
+let refreshPromise = null;
+const authLostListeners = new Set();
+function notifyAuthLost() {
+  for (const listener of authLostListeners) listener();
+}
+
+async function refreshAccessToken() {
+  if (refreshPromise) return refreshPromise;
+  const currentRefresh = refreshToken();
+  if (!currentRefresh) {
+    clearTokens();
+    notifyAuthLost();
+    return null;
+  }
+  refreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: currentRefresh })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.ok && (body?.accessToken || body?.token)) {
+        storeTokens(body);
+        return body.accessToken || body.token;
+      }
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        clearTokens();
+        notifyAuthLost();
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
 
 export class ApiError extends Error {
   constructor(message, status = 0) { super(message); this.name = 'ApiError'; this.status = status; }
 }
 
 async function request(path, options = {}) {
+  const skipRefresh = options.skipRefresh || path.startsWith('/api/auth/');
+  if (!skipRefresh && !window.REVIEWCLOCK_TOKEN && refreshToken() && (!accessToken() || tokenNeedsRefresh(accessToken()))) {
+    await refreshAccessToken();
+  }
+
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort();
   options.signal?.addEventListener('abort', abortFromCaller, { once: true });
   const timer = setTimeout(() => controller.abort(), 12000);
   const method = options.method || 'GET';
   try {
+    const bearer = accessToken();
     const response = await fetch(`${API_BASE}${path}`, {
-      ...options, signal: controller.signal,
-      headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(token() ? { Authorization: `Bearer ${token()}` } : {}), ...options.headers }
+      ...options,
+      signal: controller.signal,
+      headers: {
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        ...options.headers
+      }
     });
+    if (response.status === 401 && !options._retried && !skipRefresh && !window.REVIEWCLOCK_TOKEN && refreshToken()) {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abortFromCaller);
+      const refreshed = await refreshAccessToken();
+      if (refreshed) return request(path, { ...options, _retried: true });
+    }
     const contentType = response.headers.get('content-type') || '';
     const body = response.status === 204 ? null : contentType.includes('application/json')
       ? await response.json().catch(() => ({}))
@@ -45,6 +130,7 @@ async function request(path, options = {}) {
     throw new ApiError(`Network request failed before receiving an HTTP response: ${method} ${path}${cause}. Check the configured API URL, backend reachability, TLS, and browser CORS.`);
   } finally { clearTimeout(timer); options.signal?.removeEventListener('abort', abortFromCaller); }
 }
+
 const unwrap = value => value?.data ?? value;
 const mapSource = raw => ({ id: raw.id || raw._id, repo: raw.repo || raw.repoFullName, webhookUrl: raw.webhookUrl, secret: raw.secret, status: raw.status || 'waiting', stalledThresholdMinutes: raw.stalledThresholdMinutes || 1440 });
 function publicWebhookUrl(value) {
@@ -90,11 +176,36 @@ export const mockPRs = [
 export const mockDeliveries = Array.from({ length: 8 }, (_, i) => ({ id: `mock-row-${i}`, sourceId: 'mock-source', sourceRepo: 'aashwin49/ReviewClock', deliveryId: `8f3c2a1e-b94d-4c11-a0d3-${String(i).padStart(12, '0')}`, event: ['pull_request.opened', 'pull_request.synchronize', 'pull_request.ready_for_review', 'pull_request_review.submitted'][i % 4], status: ['processed', 'duplicate', 'failed', 'processed'][i % 4], error: i % 4 === 2 ? 'Simulated payload validation error' : '', receivedAt: new Date(now - i * 4200000).toISOString(), signatureVerified: true }));
 
 export const api = {
+  hasSession() {
+    return Boolean(accessToken() || refreshToken());
+  },
+  currentToken() {
+    return accessToken() || refreshToken();
+  },
+  clearTokens,
+  onAuthLost(listener) {
+    authLostListeners.add(listener);
+    return () => authLostListeners.delete(listener);
+  },
   async authenticate(mode, email, password) {
     const result = await request(`/api/auth/${mode}`, { method: 'POST', body: JSON.stringify({ email, password }) });
-    if (!result?.token) throw new ApiError('Authentication response did not include a token.');
-    sessionStorage.setItem('reviewclockToken', result.token);
+    if (!result?.accessToken && !result?.token) throw new ApiError('Authentication response did not include an access token.');
+    storeTokens(result);
     return result.user;
+  },
+  async refresh() {
+    return refreshAccessToken();
+  },
+  async logout() {
+    const currentRefresh = refreshToken();
+    clearTokens();
+    if (!MOCK && currentRefresh) {
+      await fetch(`${API_BASE}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: currentRefresh })
+      }).catch(() => {});
+    }
   },
   async me(signal) {
     if (MOCK) return { id: 'mock-user', email: 'aashwin49@example.com' };
